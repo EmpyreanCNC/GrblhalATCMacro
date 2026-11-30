@@ -522,9 +522,9 @@ G91 G38.2 Z-5 F250 								; precise touch off for getting #5063 value written i
 G90
 G04 P0.1
 (debug,Z referenced at #5063)
-G1 F8000 Z[#5063]								;rapid to height of last probed result 
-G10 L20 P0 Z[#107]								;activate tool length offset to set tool length zero
-G1 F8000 G53 Z-10 
+G1 F8000 G53 Z-10                    			; retract first, in machine coordinates
+G04 P0.1                             			; required: wait for the retract to finish
+G10 L20 P0 Z[#107 + #<_z> - #5063]   			; then apply the new tool's Z offset
 g04 p0.1
 
 
