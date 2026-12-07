@@ -1,9 +1,9 @@
+;2026-12-07 Adding Tool Breakage Detection
 (debug,Changing tool #<_current_tool> to tool #<_selected_tool>)
-;	(debug, #900)
-;	(debug, #901)
 ;----------- if current tool is the same as next tool skip M6
 	O100 if [#<_current_tool> EQ #<_selected_tool>]
-   		(abort, Selected tool already in spindle. Skipping.)
+   		(debug, Selected tool already in spindle. Skipping.)
+		M99
     O100 endif
 ;----------- save current position
 	M50 P0								;Disable feed override to ensure macro progresses at the programmed speed
@@ -19,8 +19,6 @@
 	(debug,FLOOD)
 	#105=#<_mist>
 	(debug,MIST)
-;	(debug, #900)
-;	(debug, #901)
 ;----------- Retract Spindle, Stop Spindle and Stop Coolant
 	(debug,Z RETRACT)
 	G1 F8000 G53 Z-10
@@ -30,12 +28,8 @@
 	(debug,SPINDLE STOPPED)
 	M9 										;stop coolant/mist
 	(debug,COOLANT STOPPED)
-;	(debug, #900)
-;	(debug, #901)
 ;----------- Check Validity of Current and Next Tool Number to prevent accidentally storing hand loaded tools
 	(debug, checking tool number validity)
-;	(debug, #900)
-;	(debug, #901)
 	O101 if [#<_current_tool> GT 4]					;if tool number is incorrectly higher than 4, kill the macro 
 		(abort, Killing Macro because Current Tool Number Greater than 4 - Invalid)
 		
@@ -58,14 +52,11 @@
 	;Input 1 = Tool In Pocket
 	;Input 2 = Door Closed
 
-;	(debug, #900)
-;	(debug, #901)	
+
 ;----------- Modbus Read - Door Open? -----------	
 	G65P7 S3 F2 R0 							;read DI0 on Slave 3 and also test modbus is working. If neither succeed fail the macro and fault the machine
 		#900=#<_value_returned>
 		#901=#<_value>
-;	(debug, #900)
-;	(debug, #901)
 	(debug, Checking If ATC Door Opened)
 ;----------- Faulty Value Detection -----------	
 	O122 if [#901 GT 1] 						;If door failed to open fault macro
@@ -82,21 +73,27 @@
 			(abort, ATC Door Failed To Open)
 	O121 endif
 
+G1 F8000 G53 X-174					;go to touch off probe coordinates
+G1 F8000 G53 Z-55 					;rapid down till a safe distance for sensing
+G91 G38.2 Z-100 F1000 				;Set machine to incremental positioning, seek down to Z touch off with speed
+G91 G1 F8000 Z3 					;bounce back 3mm, still in G91
+G91 G38.2 Z-5 F250 					;precise touch off for getting #5063 value written in machine memory
+G90									;set machine back to absolute positioning
+G04 P0.1
+(debug,Z referenced at #5063)
+G1 F8000 G53 Z-10 					;Retract to machine coordinates Z-10
 
-O301 if [#5070 NE 1]						;if G38.3 and G38.5 probe result: 1 if successful, 0 if not.
-	G1 F8000 G53 X-174					;go to touch off probe coordinates
-	G1 F8000 G53 Z-55 					;rapid down till a safe distance for sensing
-	G91 G38.2 Z-100 F1000 					;Set machine to incremental positioning, seek down to Z touch off with speed
-	G91 G1 F8000 Z3 					;bounce back 3mm, still in G91
-	G91 G38.2 Z-5 F250 					;precise touch off for getting #5063 value written in machine memory
-	G90							;set machine back to absolute positioning
-	G04 P0.1
-	(debug,Z referenced at #5063)
-	G1 F8000 G53 Z-10 
+O300 if [#108 NEQ 99]        	    ;Check if tool length has been previously compensated
+	#107 = #5063					;If it hasnt, set parameter 107 to be equal to measured tool tip position to cause param 109 to be 0				 
+O300 endif
+
+#109 = [#5063 - #107]           ;Tool Tip length change(breakage or stuck chips)
+
+O301 if [ABS[#109] GT 0.15]			;If tool tip length change is greater than 0.15mm, error out
+	(abort, Tool length changed - check for breakage or chips)
 O301 endif
 
-#107=#5063 							; save z axis g38 probe result position
-
+#107 = #5063                             ; save probe result
 ;----------- move to x position ready for entry into atc area
 	G1 G53 X-200 F10000
 	G04 P0.1
@@ -167,21 +164,21 @@ O301 endif
 	G04 P1									;dwell for 1s to force machine to read only when actually in position
 ;----------- Modbus Read - Tool in Pocket? -----------
 	G65P7 S3 F2 R1 								;read DI1 on Slave 3 and also test modbus is working. If neither succeed fail the macro and fault the machine
-		#950=#<_value_returned>
-		#951=#<_value>
+		#902=#<_value_returned>
+		#903=#<_value>
 	(debug, Checking If Tool In Pocket)
 ;----------- Faulty Value Detection -----------	
-	O142 if [#951 GT 1] 							;If door failed to open fault macro
+	O142 if [#903 GT 1] 							;If Faulty Value(Greater than 1), Fault macro
 			(abort, Faulty Value Detected)
 	O142 endif
-	O143 if [#951 LT 0] 							;If door failed to open fault macro
+	O143 if [#903 LT 0] 							;If Faulty Value(Less Than 0), Fault macro
 			(abort, Faulty Value Detected)
 	O143 endif
 ;----------- Modbus Result Processing -----------
-	O140 if [#950 EQ 0] 							;If a modbus exception is received
+	O140 if [#902 EQ 0] 							;If a modbus exception is received
 		(abort, Modbus Read Failed)
 	O140 endif
-	O141 if [#951 EQ 1] 							;If tool is in pocket fail macro
+	O141 if [#903 EQ 1] 							;If tool is in pocket fail macro
 			(abort, Pocket Occupied)
 	O141 endif
 ;----------- Drop Tool Off at correct Z Height TODO - Double check tool entry height for each pocket, Individual to allow to tweaking of each pocket
@@ -287,11 +284,12 @@ O301 endif
 	O161 endif
 ;----------- Retract Spindle from Pocket
 	;(debug,Retracting)
-	G91 									;set to Incremental Mode  
-	G1 F8000 Z60								;z axis up after tool release
-	G90	 								;set to Absolute Mode
+	G91 											;set to Incremental Mode  
+	G1 F8000 Z60									;z axis up after tool release
+	G90	 											;set to Absolute Mode
+	G04 P0.1
 ;----------- Modbus Read - Tool in Spindle?-----------
-	G65P7 S4 F2 R1 								;Reading if Tool Still in Spindle
+	G65P7 S4 F2 R1 									;Reading if Tool Still in Spindle
 		#906=#<_value_returned>
 		#907=#<_value>
 	(debug, Checking If Tool In Spindle)
@@ -365,21 +363,21 @@ O301 endif
 	G04 P1
 ;----------- Modbus Read - Tool In Pocket?-----------
 	G65P7 S3 F2 R1 								;read DI1 on Slave 3 and also test modbus is working. If neither succeed fail the macro and fault the machine
-		#952=#<_value_returned>
-		#953=#<_value>
+		#908=#<_value_returned>
+		#909=#<_value>
 	(debug, Checking If Tool In Pocket)
 ;----------- Faulty Value Detection -----------
-	O192 if [#953 GT 1] 							;If door failed to open fault macro
+	O192 if [#909 GT 1] 							;If Faulty Value(Greater than 1), Fault macro
 			(abort, Faulty Value Detected)
 	O192 endif
-	O193 if [#953 LT 0] 							;If door failed to open fault macro
+	O193 if [#909 LT 0] 							;If Faulty Value(Less Than 0), Fault macro
 			(abort, Faulty Value Detected)
 	O193 endif
 ;----------- Modbus Result Processing -----------
-	O190 if [#952 EQ 0] 							;If a modbus exception is received
+	O190 if [#908 EQ 0] 							;If a modbus exception is received, Fault macro
 		(abort, Modbus Read Failed)
 	O190 endif
-	O191 if [#953 EQ 0] 							;If tool is in pocket fail macro
+	O191 if [#909 EQ 0] 							;If pocket is empty, Fault macro
 		(abort, Pocket Empty)
 	O191 endif
 ;----------- Pickup tool at correct Z Height TODO - Double check tool entry height for each pocket, Individual to allow to tweaking of each pocket
@@ -469,14 +467,14 @@ O200 if [#<_selected_tool> EQ 1]
 		#910=#<_value_returned>
 		#911=#<_value>
 	(debug, Checking If Tool In Spindle)
-;----------- Faulty Value Detection -----------
+	;----------- Faulty Value Detection -----------
 	O212 if [#911 GT 1] 							;Faulty Value Detection
 			(abort, Faulty Value Detected)
 	O212 endif
 	O213 if [#911 LT 0] 							;Faulty Value Detection
 			(abort, Faulty Value Detected)
 	O213 endif
-;----------- Modbus Result Processing -----------
+	;----------- Modbus Result Processing -----------
 	O210 if [#910 EQ 0] 							;If a modbus exception is received
 		(abort, Modbus Read Failed)
 	O210 endif
@@ -486,14 +484,16 @@ O200 if [#<_selected_tool> EQ 1]
 ;----------- update tool number
 	M61Q#<_selected_tool>							;set desired tool to current tool
 ;----------- leave pocket
-	G91 									;set to Incremental Mode
+	G91 											;set to Incremental Mode
 	G1 F3000 X-50
-	G90									;set to Absolute Mode
+	G90												;set to Absolute Mode
+	G04 P0.1
+
 ;----------- Modbus Read - Tool in Spindle?-----------
-	G65P7 S4 F2 R1 								;Placeholder for reading if Spindle Opened 
+	G65P7 S4 F2 R1 									;Placeholder for reading if Spindle Opened 
 		#912=#<_value_returned>
 		#913=#<_value>
-	(debug, Checking If Tool In Pocket)
+	(debug, Checking If Tool In Spindle)
 ;----------- Faulty Value Detection -----------
 	O222 if [#913 GT 1] 							;If door failed to open fault macro
 			(abort, Faulty Value Detected)
@@ -505,9 +505,10 @@ O200 if [#<_selected_tool> EQ 1]
 	O220 if [#912 EQ 0] 							;If a modbus exception is received
 		(abort, Modbus Read Failed)
 	O220 endif
-	O221 if [#913 EQ 0] 							;If Spindle Failed to Close fault macro
+	O221 if [#913 EQ 0] 							;If Tool Not in Spindle, fault macro
 			(abort, Tool Not in Spindle.)
 	O221 endif
+
 ;----------- Retract Spindle,	
 	G1 F8000 G53 Z-10
 ;----------- Move Spindle away from ATC Door to allow it to close -----------
@@ -517,15 +518,20 @@ O200 if [#<_selected_tool> EQ 1]
 G1 F8000 G53 	X-174	 							; go to touch off probe coordinates
 G1 F8000 G53 	Z-55 								; rapid down till a safe distance for sensing
 G91 G38.2 Z-100 F1000 								; seek down to Z touch off with speed
-G91 G1 F4000 Z3 								; bounce back 3mm, still in G91
-G91 G38.2 Z-5 F250 								; precise touch off for getting #5063 value written in machine memory
+G91 G1 F4000 Z3 									; bounce back 3mm, still in G91
+G91 G38.2 Z-5 F250 									; precise touch off for getting #5063 value written in machine memory
 G90
 G04 P0.1
 (debug,Z referenced at #5063)
-G1 F8000 G53 Z-10                    			; retract first, in machine coordinates
-G04 P0.1                             			; required: wait for the retract to finish
-G10 L20 P0 Z[#107 + #<_z> - #5063]   			; then apply the new tool's Z offset
+G1 F8000 G53 Z-10                    				; retract first, in machine coordinates
+G04 P0.1                             				; required: wait for the retract to finish
+G10 L20 P0 Z[#107 + #<_z> - #5063]					; then apply the new tool's Z offset
+#108 = 99
+#107=#5063
 g04 p0.1
+
+
+
 
 
 ;----------- Reenable keepout protection(Scienci)
@@ -533,36 +539,53 @@ g04 p0.1
 ;----------- Close ATC Door
 	M65 p1
 	G04 P2 									;wait 1 second for atc door to be in position
+
+
 ;----------- Modbus Read - Door Not Open? -----------	
 	G65P7 S3 F2 R0 								;read DI0 on Slave 3 and also test modbus is working. If neither succeed fail the macro and fault the machine
-		#950=#<_value_returned>
-		#951=#<_value>
+		#914=#<_value_returned>
+		#915=#<_value>
 		(debug, Checking ATC Door Is Not Open)
-	O230 if [#950 EQ 0] 							;If a modbus exception is received
-		(abort, Modbus Read Failed)
+
+	;----------- Faulty Value Detection -----------
+	O230 if [#915 GT 1] 							;If Faulty Value(Greater than 1), Fault macro
+			(abort, Faulty Value Detected)
 	O230 endif
-	O231 if [#951 EQ 1] 							;If door failed to open fault macro
-		(abort, ATC Door Still Open)
+	O231 if [#915 LT 0] 							;If Faulty Value(Less than 0), Fault macro
+			(abort, Faulty Value Detected)
 	O231 endif
-;----------- Modbus Read - Door Not Closed? -----------	
-	G65P7 S3 F2 R2 								;read DI1 on Slave 3 and also test modbus is working. If neither succeed fail the macro and fault the machine
-		#952=#<_value_returned>
-		#953=#<_value>
-		(debug, Checking If Tool In Closed)
-;----------- Faulty Value Detection -----------
-	O234 if [#953 GT 1] 							;Faulty Value Detection
-			(abort, Faulty Value Detected)
-	O234 endif
-	O235 if [#953 LT 0] 							;Faulty Value Detection
-			(abort, Faulty Value Detected)
-	O235 endif
-;----------- Modbus Result Processing -----------
-	O232 if [#952 EQ 0] 							;If a modbus exception is received
+
+	;----------- Modbus Result Processing -----------
+	O232 if [#914 EQ 0] 							;If a modbus exception is received
 		(abort, Modbus Read Failed)
 	O232 endif
-	O233 if [#953 EQ 0] 							;atc door failed to close
-		(abort, ATC Door Failed to Close)
+	O233 if [#915 EQ 1] 							;If door failed to open fault macro
+		(abort, ATC Door Still Open)
 	O233 endif
+
+
+
+;----------- Modbus Read - Door Not Closed? -----------	
+	G65P7 S3 F2 R2 								;read DI1 on Slave 3 and also test modbus is working. If neither succeed fail the macro and fault the machine
+		#916=#<_value_returned>
+		#917=#<_value>
+		(debug, Checking If Tool In Closed)
+
+	;----------- Faulty Value Detection -----------
+	O235 if [#917 GT 1] 							;If Faulty Value(Greater than 1), Fault macro
+			(abort, Faulty Value Detected)
+	O235 endif
+	O236 if [#917 LT 0] 							;If Faulty Value(Less than 0), Fault macro
+			(abort, Faulty Value Detected)
+	O236 endif
+
+	;----------- Modbus Result Processing -----------
+	O237 if [#916 EQ 0] 							;If a modbus exception is received
+		(abort, Modbus Read Failed)
+	O237 endif
+	O238 if [#917 EQ 0] 							;atc door failed to close
+		(abort, ATC Door Failed to Close)
+	O238 endif
 ;----------- Return to XY position at start of tool change
 	G1 f8000 X#100 Y#101							; return to original position
 ;----------- Restore Stored Values
